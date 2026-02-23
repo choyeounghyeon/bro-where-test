@@ -1,0 +1,130 @@
+name: PR AI OS (Agents + Arena + Aggregator + Score + Metrics)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: pr-ai-os-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-os:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          pip install pyyaml requests
+
+      - name: Build PR context json
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: origin/${{ github.base_ref }}
+          HEAD_REF: HEAD
+        run: |
+          python3 scripts/get_pr_context.py > /tmp/context.json
+
+      - name: Internal PR guard
+        id: guard
+        run: |
+          if [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
+            echo "is_internal=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_internal=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run arena (reviewer/tester/security/perf/debt)
+        if: steps.guard.outputs.is_internal == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          mkdir -p /tmp/arena
+          python3 scripts/run_arena.py /tmp/context.json /tmp/arena
+
+      - name: Fallback reports for fork PRs (no secrets)
+        if: steps.guard.outputs.is_internal != 'true'
+        run: |
+          cat > /tmp/agent_reports.json <<'JSON'
+          {
+            "reviewer": {"findings": [], "required_actions": [{"action": "maintainer rerun required", "why": "fork PR does not receive secrets", "how": "run internal validation after checkout"}], "tests_needed": [], "risk_notes": ["AI run skipped for fork PR"], "signals": {"confidence": 0.0, "false_positive_risk": 0.0}},
+            "tester": {"findings": [], "required_actions": [], "tests_needed": [], "risk_notes": ["AI run skipped for fork PR"], "signals": {"confidence": 0.0, "false_positive_risk": 0.0}},
+            "security": {"findings": [], "required_actions": [], "tests_needed": [], "risk_notes": ["AI run skipped for fork PR"], "signals": {"confidence": 0.0, "false_positive_risk": 0.0}},
+            "perf": {"findings": [], "required_actions": [], "tests_needed": [], "risk_notes": ["AI run skipped for fork PR"], "signals": {"confidence": 0.0, "false_positive_risk": 0.0}},
+            "debt": {"findings": [], "required_actions": [], "tests_needed": [], "risk_notes": ["AI run skipped for fork PR"], "signals": {"confidence": 0.0, "false_positive_risk": 0.0}}
+          }
+          JSON
+
+      - name: Select reports path
+        run: |
+          if [ -f /tmp/arena/agent_reports.json ]; then
+            cp /tmp/arena/agent_reports.json /tmp/agent_reports.json
+            cp /tmp/arena/arena_ratings.json /tmp/arena_ratings.json
+          fi
+
+      - name: Aggregate + Score
+        if: steps.guard.outputs.is_internal == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          mkdir -p /tmp/out
+          python3 scripts/aggregate_and_score.py /tmp/context.json /tmp/agent_reports.json /tmp/out /tmp/arena_ratings.json
+
+      - name: Fork fallback comment payload
+        if: steps.guard.outputs.is_internal != 'true'
+        run: |
+          mkdir -p /tmp/out
+          cat > /tmp/out/pr_comment.md <<'MD'
+          ## BWT AI OS Summary
+          - This PR is from a fork, so secret-backed AI review did not run.
+          - Deterministic gates should still run.
+          - Maintainer can run internal AI review after checkout.
+          MD
+          cat > /tmp/out/pr_score.json <<'JSON'
+          {"total": 0, "subscores": {"plan_context":0,"testing":0,"security":0,"perf":0,"complexity":0,"manual_compliance":0,"design":0}}
+          JSON
+          cat > /tmp/out/agent_ratings.json <<'JSON'
+          {}
+          JSON
+
+      - name: Upsert ONE aggregated comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 scripts/upsert_pr_comment.py /tmp/out/pr_comment.md
+
+      - name: Append metrics
+        if: steps.guard.outputs.is_internal == 'true'
+        env:
+          SCORE_JSON: /tmp/out/pr_score.json
+          RATINGS_JSON: /tmp/out/agent_ratings.json
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          AGG_MODEL: "aggregator"
+        run: |
+          python3 scripts/metrics_append.py
+
+      - name: Commit metrics (jsonl)
+        if: steps.guard.outputs.is_internal == 'true'
+        run: |
+          git config user.name "bro-where-test-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add metrics/pr_scores.jsonl
+          git commit -m "metrics: append PR score #${{ github.event.pull_request.number }}" || exit 0
+          git push

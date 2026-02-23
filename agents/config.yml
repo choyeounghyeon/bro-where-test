@@ -1,0 +1,47 @@
+version: 2
+
+provider: openai # openai | github_models (future)
+
+models:
+  reviewer: gpt-4.1-mini
+  tester: gpt-4.1-mini
+  security: gpt-4.1-mini
+  perf: gpt-4.1-mini
+  debt: gpt-4.1-mini
+  aggregator: gpt-4.1
+  judge: gpt-4.1-mini
+
+score_weights:
+  plan_context: 15
+  testing: 20
+  security: 15
+  perf: 15
+  complexity: 10
+  manual_compliance: 10
+  design: 15
+
+agent_eval:
+  window_prs: 20
+  min_avg_score: 0.72
+  max_false_positive: 0.25
+  replace_policy: open_pr # open_pr | just_report
+
+model_candidates:
+  - gpt-4.1-mini
+  - gpt-4.1
+  - o4-mini
+  - o3-mini
+
+arena:
+  enabled: true
+  roles: [reviewer, tester, security, perf, debt]
+  # Each role runs two candidates and judge picks winner.
+  candidates:
+    reviewer: [gpt-4.1-mini, o4-mini]
+    tester: [gpt-4.1-mini, o4-mini]
+    security: [gpt-4.1-mini, o4-mini]
+    perf: [gpt-4.1-mini, o4-mini]
+    debt: [gpt-4.1-mini, o4-mini]
+
+comment:
+  one_comment_header: "<!-- BWT_AI_OS_COMMENT -->"
