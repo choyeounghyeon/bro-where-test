@@ -1,0 +1,177 @@
+name: PR Manual Suggestions
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  suggest-manuals:
+    name: Suggest Relevant Manual Chapters
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Fetch base branch
+        run: |
+          git fetch origin ${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}
+      
+      - name: Detect changed files
+        id: detect
+        run: |
+          bash scripts/get_pr_diff.sh origin/${{ github.base_ref }} HEAD
+      
+      - name: Generate manual suggestions
+        id: suggest
+        env:
+          HAS_CPP: ${{ steps.detect.outputs.has_cpp }}
+          HAS_CMAKE: ${{ steps.detect.outputs.has_cmake }}
+          HAS_JS_TS: ${{ steps.detect.outputs.has_js_ts }}
+          HAS_PYTHON: ${{ steps.detect.outputs.has_python }}
+          HAS_PERF: ${{ steps.detect.outputs.has_perf }}
+        run: |
+          echo "📚 Generating manual chapter suggestions..."
+          
+          SUGGESTIONS=""
+          
+          # C++ suggestions
+          if [ "$HAS_CPP" = "true" ]; then
+            SUGGESTIONS+="### 📘 [C++ Best Practices](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/lang-cpp.md)
+
+          **Top checklist items:**
+          - [ ] All resources managed with RAII
+          - [ ] Smart pointers used appropriately (unique_ptr, shared_ptr)
+          - [ ] Tests include valgrind or AddressSanitizer runs
+
+          "
+          fi
+          
+          # CMake suggestions
+          if [ "$HAS_CMAKE" = "true" ]; then
+            SUGGESTIONS+="### 🔨 [CMake Build Practices](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/cmake-build.md)
+
+          **Top checklist items:**
+          - [ ] Modern CMake patterns used (target-based)
+          - [ ] Clean build works: cmake -S . -B build && cmake --build build
+          - [ ] Out-of-source build tested
+
+          "
+          fi
+          
+          # JavaScript/TypeScript suggestions
+          if [ "$HAS_JS_TS" = "true" ]; then
+            SUGGESTIONS+="### 💛 [JavaScript/TypeScript Best Practices](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/lang-js-ts.md)
+
+          **Top checklist items:**
+          - [ ] TypeScript strict mode enabled
+          - [ ] All async operations properly awaited or chained
+          - [ ] ESLint passes with no errors
+
+          "
+          fi
+          
+          # Python suggestions
+          if [ "$HAS_PYTHON" = "true" ]; then
+            SUGGESTIONS+="### 🐍 [Python Best Practices](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/lang-python.md)
+
+          **Top checklist items:**
+          - [ ] PEP 8 compliance checked (ruff, black, or pylint)
+          - [ ] Type hints added to all public functions
+          - [ ] pytest or python -m unittest tests pass
+
+          "
+          fi
+          
+          # Performance suggestions
+          if [ "$HAS_PERF" = "true" ]; then
+            SUGGESTIONS+="### ⚡ [Performance Regression](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/perf-regression.md)
+
+          **Top checklist items:**
+          - [ ] Baseline benchmarks captured before changes
+          - [ ] After-change benchmarks show improvement or no regression
+          - [ ] Benchmark results included in PR verification section
+
+          "
+          fi
+          
+          # Always suggest testing and architecture
+          SUGGESTIONS+="### 🧪 [Testing](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/testing.md)
+
+          **Top checklist items:**
+          - [ ] All new functionality has corresponding tests
+          - [ ] Tests cover both happy path and error cases
+          - [ ] All tests pass locally and in CI
+
+          "
+          
+          SUGGESTIONS+="### 🏗️ [Architecture](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/chapters/architecture.md)
+
+          **Top checklist items:**
+          - [ ] Component interfaces are well-defined and documented
+          - [ ] Module boundaries respect separation of concerns
+          - [ ] Design supports testing at multiple levels
+
+          "
+          
+          # Save to file for comment
+          echo "$SUGGESTIONS" > /tmp/suggestions.md
+          
+          # Set output
+          echo "has_suggestions=true" >> $GITHUB_OUTPUT
+      
+      - name: Comment on PR
+        if: steps.suggest.outputs.has_suggestions == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const suggestions = fs.readFileSync('/tmp/suggestions.md', 'utf8');
+            
+            const comment = `## 📚 Suggested Manual Chapters
+            
+            Based on the files changed in this PR, here are relevant manual chapters and their key checklist items:
+            
+            ${suggestions}
+            
+            ---
+            
+            💡 **Tip**: Reference at least 2 of these chapters in your PR description's "Manuals Referenced" section.
+            
+            🔗 [View Full Manual](https://github.com/${{ github.repository }}/blob/${{ github.base_ref }}/docs/manual/index.md)`;
+            
+            // Check if we already commented
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            
+            const botComment = comments.find(comment => 
+              comment.user.type === 'Bot' && 
+              comment.body.includes('Suggested Manual Chapters')
+            );
+            
+            if (botComment) {
+              // Update existing comment
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body: comment
+              });
+            } else {
+              // Create new comment
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: comment
+              });
+            }

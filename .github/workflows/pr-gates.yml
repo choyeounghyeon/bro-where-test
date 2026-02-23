@@ -1,0 +1,134 @@
+name: PR Quality Gates
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  validate-pr-body:
+    name: Validate PR Description
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Save PR body to file
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          echo "$PR_BODY" > /tmp/pr_body.txt
+      
+      - name: Validate PR body structure
+        run: |
+          python3 scripts/pr_check_body.py /tmp/pr_body.txt \
+            --min-plan-length 100 \
+            --min-context-length 100 \
+            --min-checklist-items 3 \
+            --min-manual-refs 2
+
+  detect-changes-and-verify:
+    name: Detect Changes and Verify Testing
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Fetch base branch
+        run: |
+          git fetch origin ${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}
+      
+      - name: Detect changed files
+        id: detect
+        run: |
+          bash scripts/get_pr_diff.sh origin/${{ github.base_ref }} HEAD
+      
+      - name: Check verification keywords
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HAS_CPP: ${{ steps.detect.outputs.has_cpp }}
+          HAS_CMAKE: ${{ steps.detect.outputs.has_cmake }}
+          HAS_JS_TS: ${{ steps.detect.outputs.has_js_ts }}
+          HAS_PYTHON: ${{ steps.detect.outputs.has_python }}
+          HAS_PERF: ${{ steps.detect.outputs.has_perf }}
+        run: |
+          echo "🔍 Checking for required verification keywords based on changed files..."
+          echo ""
+          
+          MISSING_KEYWORDS=()
+          
+          # Check C++/MLIR verification
+          if [ "$HAS_CPP" = "true" ]; then
+            echo "✓ Detected C++/MLIR files"
+            if ! echo "$PR_BODY" | grep -iE '(ctest|lit|FileCheck)' > /dev/null; then
+              MISSING_KEYWORDS+=("C++/MLIR changes require verification keywords: ctest, lit, or FileCheck")
+            else
+              echo "  ✓ Found C++ verification keywords"
+            fi
+          fi
+          
+          # Check CMake verification
+          if [ "$HAS_CMAKE" = "true" ]; then
+            echo "✓ Detected CMake files"
+            if ! echo "$PR_BODY" | grep -E 'cmake.*-S.*-B' > /dev/null; then
+              MISSING_KEYWORDS+=("CMake changes require verification command: cmake -S ... -B ...")
+            else
+              echo "  ✓ Found CMake verification command"
+            fi
+          fi
+          
+          # Check JavaScript/TypeScript verification
+          if [ "$HAS_JS_TS" = "true" ]; then
+            echo "✓ Detected JavaScript/TypeScript files"
+            if ! echo "$PR_BODY" | grep -iE '(npm|pnpm|yarn).*test' > /dev/null; then
+              MISSING_KEYWORDS+=("JS/TS changes require verification keywords: npm test, pnpm test, or yarn test")
+            else
+              echo "  ✓ Found JS/TS verification keywords"
+            fi
+          fi
+          
+          # Check Python verification
+          if [ "$HAS_PYTHON" = "true" ]; then
+            echo "✓ Detected Python files"
+            if ! echo "$PR_BODY" | grep -iE '(pytest|python.*-m.*(unittest|pytest))' > /dev/null; then
+              MISSING_KEYWORDS+=("Python changes require verification keywords: pytest or python -m ...")
+            else
+              echo "  ✓ Found Python verification keywords"
+            fi
+          fi
+          
+          # Check performance verification
+          if [ "$HAS_PERF" = "true" ]; then
+            echo "⚡ Detected performance-sensitive files"
+            if ! echo "$PR_BODY" | grep -iE '(benchmark|perf|profile)' > /dev/null; then
+              MISSING_KEYWORDS+=("Performance-sensitive changes require benchmark/perf/profile mention")
+            else
+              echo "  ✓ Found performance verification keywords"
+            fi
+          fi
+          
+          # Report results
+          echo ""
+          if [ ${#MISSING_KEYWORDS[@]} -gt 0 ]; then
+            echo "❌ Verification keywords missing:"
+            for keyword in "${MISSING_KEYWORDS[@]}"; do
+              echo "  • $keyword"
+            done
+            exit 1
+          else
+            echo "✅ All required verification keywords found"
+          fi
