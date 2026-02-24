@@ -1,0 +1,72 @@
+name: Nightly Agent Eval (Regression + Model Swap PR)
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-agent-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          pip install pyyaml
+
+      - name: Evaluate agents from metrics
+        id: eval
+        run: |
+          python3 scripts/eval_agents.py
+
+      - name: Rotate models on regression
+        if: failure()
+        run: |
+          python3 - << 'PY'
+          import yaml
+
+          cfg = yaml.safe_load(open("agents/config.yml", "r", encoding="utf-8"))
+          cands = cfg.get("model_candidates", [])
+          models = cfg["models"]
+
+          def next_model(cur):
+              if not cands:
+                  return cur
+              if cur in cands:
+                  i = cands.index(cur)
+                  return cands[(i + 1) % len(cands)]
+              return cands[0]
+
+          for k in ["reviewer", "tester", "security", "perf", "debt"]:
+              models[k] = next_model(models[k])
+
+          open("agents/config.yml", "w", encoding="utf-8").write(
+              yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
+          )
+          print("rotated", {k: models[k] for k in ["reviewer", "tester", "security", "perf", "debt"]})
+          PY
+
+      - name: Create model-rotation PR
+        if: failure()
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: chore/rotate-agent-models
+          delete-branch: true
+          title: "chore: rotate agent models (eval regression)"
+          body: "Agent eval regression detected. Rotating models per agents/config.yml policy."
+          commit-message: "chore: rotate agent models based on eval regression"
+          add-paths: |
+            agents/config.yml

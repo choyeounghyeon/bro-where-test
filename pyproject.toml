@@ -1,0 +1,7 @@
+[project]
+name = "bwt"
+version = "0.1.0"
+dependencies = ["typer", "rich", "pillow", "requests", "pyyaml"]
+
+[project.scripts]
+bwt = "bwt.cli:app"

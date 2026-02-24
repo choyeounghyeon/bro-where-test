@@ -1,0 +1,10 @@
+rules:
+  - id: python-quality
+    paths: ["scripts/**/*.py"]
+    keywords: ["python", "workflow", "ci"]
+    card: "python-quality.md"
+
+  - id: github-actions
+    paths: [".github/workflows/**/*.yml"]
+    keywords: ["pull_request", "workflow", "actions"]
+    card: "github-actions-safety.md"
